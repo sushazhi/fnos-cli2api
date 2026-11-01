@@ -1,5 +1,5 @@
 appname               = cli2api
-version               = 0.7.9-1
+version               = 0.7.26-1
 display_name          = CLI2API
 desc                  = <b>多提供商账号池 → OpenAI 兼容 API 网关</b>（基于上游 cli2api），内置官方 Web 控制台，安装即用。<br><br><b>支持渠道：</b>以 <b>WorkBuddy</b> 为主力（国内版 / 国际版），并支持 <b>Qoder 国际版 / 国内版</b>、<b>Trae 国内版 Work</b>，以及实验性的 <b>Devin</b> 与 <b>Command Code</b>。<br><br><b>标准接口：</b>/v1/chat/completions、/v1/models、/v1/messages、/v1/responses<br><br><b>账号池调度：</b>多账号加权轮转、会话粘性、失败重试与熔断冷却；跨渠道同名模型可调度，并可按账号启用每日签到。<br><br><b>控制台：</b>经飞牛统一网关接入，复用飞牛登录态、免密登录，仅管理员可访问。<br><br><b>下游接入：</b>独立端口 http://＜飞牛IP＞:3010/v1，任意 OpenAI SDK 直连。<br><br><b>运行时：</b>Qoder 渠道由内置 Node worker 驱动，依赖应用中心 Node.js 运行时（nodejs_v24，安装时自动带上）；其余渠道在 Go 进程内直连上游。
 
@@ -32,4 +32,4 @@ desktop_uidir         = ui
 desktop_applaunchname = cli2api.Application
 
 # 更新日志
-changelog             = v0.7.9-1<br>1.上游 cli2api 同步至 v0.7.9（零源码改动）<br>2.请求日志保留可通过 CLI2API_LOG_RETENTION_DAYS（默认 7 天）与 CLI2API_LOG_MAX_ROWS（默认 20000 行）配置；非法值回退默认，避免误配关掉清理。基于外部贡献 [＃336](https://github.com/caigee-cmd/cli2api/pull/336)（[@YunMo-yanyu](https://github.com/YunMo-yanyu)）。<br>3.在现有「用量」页增加 **费用** 选项卡：跨供应商订阅额度、DeepSeek 官方列表价折合费用（高峰/闲时）、费用趋势图、按模型明细与官方价格表。统计选项卡（按模型·账号·供应商的请求/延迟/token/额度）保持不变。价格目录补上 deepseek-flash。额度汇总沿用 ＃361 的 request_usage_details 回退，与统计页数字一致。基于外部贡献 [＃336](https://github.com/caigee-cmd/cli2api/pull/336)（[@YunMo-yanyu](https://github.com/YunMo-yanyu)）。<br>4.WorkBuddy 流式请求在 WORKBUDDY_STREAM_TTFB_MS 内收不到首字节时会切换账号（对齐 Qoder 首字节超时），并保留原有 401 刷新 token 路径。基于外部贡献 [＃336](https://github.com/caigee-cmd/cli2api/pull/336)（[@YunMo-yanyu](https://github.com/YunMo-yanyu)）。
+changelog             = v0.7.26-1<br>1.上游 cli2api 同步至 v0.7.26（零源码改动）<br>2.1. Codex 出站伪装 User-Agent 升至官方稳定版 0.166.0（rust-v0.166.0）；CPA pin 仍为 0.154。<br>3.2. 登录页左侧改为实时进行中演示（节奏慢于 Overview），不再是静态标题；访问页聊天空状态、助手供应商标与复制控件与控制台其他位置一致。<br>4.3. 新增实验性华为云码道 CodeArts 供应商：OAuth PKCE、OpenAI 兼容对话/SSE、模型目录（剔除不可用模型）、按目录声明的视觉与 reasoning、额度计量，以及每日/新用户积分签到。单账号端到端与双账号失败切换/会话粘性已验收；额度耗尽切换仍待验收。
