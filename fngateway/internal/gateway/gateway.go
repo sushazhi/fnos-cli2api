@@ -316,6 +316,11 @@ func NewProxy(opt Options) (http.Handler, error) {
 				cookies[i] = opt.Prefix.RewriteCookie(c)
 			}
 		}
+		// 5) 飞牛桌面以 iframe 嵌入应用页面，而上游控制台对 UI 响应设置
+		// X-Frame-Options: DENY（internal/server/middleware.go 的
+		// setUISecurityHeaders），不剥离会让面板直接白屏并报
+		// "Refused to display ... in a frame because it set 'X-Frame-Options' to 'deny'"。
+		resp.Header.Del("X-Frame-Options")
 
 		// 5) SSE 流式响应：关闭缓冲，否则事件流被攒住。
 		if tuneSSE(resp) {

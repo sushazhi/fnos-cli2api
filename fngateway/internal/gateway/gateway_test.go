@@ -43,6 +43,8 @@ func fakeUpstream(t *testing.T) *httptest.Server {
 		writeJSONForTest(w, map[string]any{"object": "list"})
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// 上游 internal/server/middleware.go 对 UI 响应设置 X-Frame-Options: DENY。
+		w.Header().Set("X-Frame-Options", "DENY")
 		switch r.URL.Path {
 		case "/", "/login", "/accounts":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -298,6 +300,24 @@ func TestHTMLRewriteAndInjection(t *testing.T) {
 	// 幂等：不带前缀的原始路径不应被二次改写。
 	if strings.Contains(body, "/app/cli2api/app/cli2api") {
 		t.Fatalf("出现双重前缀")
+	}
+}
+
+// 飞牛桌面用 iframe 嵌入应用页面：上游 UI 的 X-Frame-Options: DENY 必须被剥离，
+// 否则浏览器直接拒绝渲染（面板白屏）。
+func TestStripsXFrameOptions(t *testing.T) {
+	up := fakeUpstream(t)
+	h := consoleHandler(t, up.URL, "sk-console-test")
+
+	for _, path := range []string{"/app/cli2api/", "/app/cli2api/assets/index-CQrAj8e4.js"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, adminRequest("GET", path))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", path, rec.Code)
+		}
+		if xfo := rec.Header().Get("X-Frame-Options"); xfo != "" {
+			t.Fatalf("%s 的 X-Frame-Options 未剥离: %q", path, xfo)
+		}
 	}
 }
 
