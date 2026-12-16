@@ -425,7 +425,7 @@ def bump_build_py(root, cur_tag, new_tag, old_version, new_version):
     return f"UPSTREAM_TAG {cur_tag} → {new_tag}"
 
 
-# fnpack（实测 1.2.3）写回包内 manifest 时会**改写**含这些 ASCII 字符的取值。
+# fnpack（实测 1.2.3，1.3.4 复测行为不变）写回包内 manifest 时会**改写**含这些 ASCII 字符的取值。
 # 这不是我们的解析器在挑剔，是打包器本身的行为，所以只能在素材阶段净化。
 #
 # 两类改写方式，都会让「stage 里的 manifest」和「包内 manifest」逐值不一致，
@@ -464,7 +464,7 @@ def sanitize_fragment(s):
     """把上游 release 里的一段文字收拾成能放进 manifest 取值的样子。
 
     manifest 的取值最终由 fnpack 解析/写回，有三个 ASCII 字符会被它改写，
-    必须在这里提前净化（实测 fnpack 1.2.3；对 ASCII 0x20–0x7E 逐个真实打包
+    必须在这里提前净化（实测 fnpack 1.2.3，1.3.4 复测行为不变；对 ASCII 0x20–0x7E 逐个真实打包
     验证过，只有这三个会出问题）：
 
     * '`' —— 出现在取值**中间或结尾**时，fnpack 用 ``\"\"\"`` 把整个取值包起来
@@ -568,7 +568,7 @@ def bump_manifest(root, version, entry):
     # 3) 落地前自查：fnpack 会改写含这些 ASCII 字符的取值，写完就晚了，先拦一道。
     #    正常路径上 sanitize_fragment 已经净化过 changelog；这里查的是**整份
     #    manifest 的每一行取值**，任何来源（后续手改、别的字段）漏网都能兜住。
-    #    只查真正会被改写的 ';' / '#' / '`'，不查 '&'（fnpack 1.2.3 实测安全，
+    #    只查真正会被改写的 ';' / '#' / '`'，不查 '&'（fnpack 1.2.3/1.3.4 实测安全，
     #    且 '&amp;' 这类实体的截断真凶是结尾的 ';'）。
     for line in text.split("\n"):
         if "=" not in line or line.lstrip().startswith("#"):

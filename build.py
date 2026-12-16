@@ -9,8 +9,9 @@ wizard / manifest / 图标），不改上游源码。
 
 与 D:\\fnos 下成熟项目一致的工程约定:
   * 中间产物全部落 .local-build/（已 gitignore）: fnpack / npm 缓存 / 上游源码 / 编译缓存
-  * fnpack 自动下载（官方 static2.fnnas.com，1.2.3）
-  * Windows 上 fnpack 产出 0666 → 打包后重建 tar，重写可执行位
+  * fnpack 自动下载（官方 static2.fnnas.com，1.3.4）
+  * fnpack 1.3.x 默认用本机开发者证书签名 → 固定 --nosign（打包后还要重写 tar）
+  * Windows 上 fnpack 产出 0666 → 打包后重建 tar，重写可执行位并重算 manifest.checksum
   * fnpack 只打包它 schema 认识的根文件 → 补回 LICENSE.upstream / UPSTREAM.txt
   * manifest 取值中的 ASCII 分号会被 fnpack 静默截断 → 构建期硬失败
 
@@ -176,7 +177,7 @@ def read_manifest_version():
 
 
 # fnpack 写回包内 manifest 时会改写某些取值，而 verify_fpk 逐值比对 stage 与包内
-# manifest，因此任何一处改写都会让构建中断。实测 fnpack 1.2.3：
+# manifest，因此任何一处改写都会让构建中断。实测 fnpack 1.2.3，1.3.4 复测行为不变：
 #
 # 1) 终止符 `;` / `#`（穷举 ASCII 0x20-0x7E，95 次真实打包，只有这两个是终止符）
 #    解析器在该字符处把整行**拆成两行**：前半截断成取值，后半从**第 0 列**重开一行。
@@ -938,14 +939,28 @@ def assemble(arch, version, with_sharp):
 # 打包与权限修正
 # ---------------------------------------------------------------------------
 
-FNPACK_BASE = "https://static2.fnnas.com/fnpack/fnpack-1.2.3"
-FNPACK_VER = "1.2.3"
+FNPACK_BASE = "https://static2.fnnas.com/fnpack/fnpack-1.3.4"
+FNPACK_VER = "1.3.4"
+
+# fnpack 1.3.x 只接受 x.y.z 或 x.y.z-<整数>，其余在压缩落盘阶段才报错。
+FNPACK_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-\d+)?$")
+
+
+def check_pack_version(version):
+    """提前校验版本号格式，避免组装/打包完成后才被 fnpack 拒绝。"""
+    if FNPACK_VERSION_RE.match(version):
+        return
+    log(f"ERROR: 版本号 {version!r} 不是 fnpack {FNPACK_VER} 接受的形式")
+    log("  fnpack 1.3.x 只接受 x.y.z 或 x.y.z-<整数>（如 0.8.18 或 0.8.18-1），")
+    log("  预发布串（如 0.8.18-beta.1）请在 manifest 改成数字版本后重试。")
+    sys.exit(1)
 
 
 def fnpack_platform_arch():
     """官方 fnpack 的平台文件名规则（Linux arm64 的文件名是 arm，不是 arm64）。
 
-    2026-09 实测: fnpack-1.2.3-linux-arm 返回 200，-linux-arm64 返回 404。
+    2026-12 实测 1.3.4: -linux-arm 返回 200，-linux-arm64 返回 404；
+    windows/linux/darwin × amd64/arm（darwin 用 arm64）链接均存在。
     （官方文档正文写的是 arm64，以实际文件名为准。）
     """
     s = platform.system().lower()
@@ -958,32 +973,80 @@ def fnpack_platform_arch():
     return "linux", "arm" if m in ("aarch64", "arm64") else "amd64"
 
 
+def fnpack_cache_name():
+    """本地缓存的 fnpack 文件名（带版本号，避免静默复用旧版 1.2.3）。"""
+    is_win = platform.system().lower().startswith("win")
+    return f"fnpack-{FNPACK_VER}" + (".exe" if is_win else "")
+
+
 def get_fnpack():
     is_win = platform.system().lower().startswith("win")
-    name = "fnpack.exe" if is_win else "fnpack"
+    name = fnpack_cache_name()
 
     tools = os.path.join(BUILD_DIR, "tools")
-    for cand in (os.path.join(tools, name), os.path.join(tools, "fnpack")):
-        if os.path.exists(cand):
-            return cand
+    cached = os.path.join(tools, name)
+    if os.path.exists(cached) and os.path.getsize(cached) > 0:
+        return cached
 
-    found = shutil.which("fnpack")
+    for old in ("fnpack", "fnpack.exe"):
+        old_path = os.path.join(tools, old)
+        if os.path.exists(old_path):
+            log(f"  忽略旧版缓存 {old_path}（缓存已按版本命名）")
+
+    found = shutil.which(name)
     if found:
         return found
 
     plat, arch = fnpack_platform_arch()
     url = f"{FNPACK_BASE}-{plat}-{arch}"
     os.makedirs(tools, exist_ok=True)
-    dest = os.path.join(tools, name)
-    log(f"  本地无 fnpack，自动下载 {plat}-{arch} ...")
+    dest = cached
+    log(f"  本地无 fnpack {FNPACK_VER}，自动下载 {plat}-{arch} ...")
     if not download(url, dest, f"fnpack {FNPACK_VER}", use_proxy=False, force=True):
         log("  ERROR: 无法获取 fnpack")
-        log("  可手动下载后放到 .local-build/tools/fnpack 或加入 PATH：")
+        log(f"  可手动下载后放到 {cached}，或把同名可执行文件加入 PATH：")
         log(f"      {url}")
         sys.exit(1)
     if not is_win:
         os.chmod(dest, 0o755)
     return dest
+
+
+def fnpack_build_args(fnpack):
+    """fnpack 1.3.x 默认签名（本机导入过证书时），必须固定 --nosign。
+
+    打包后 fix_fpk_modes 会重建 app.tgz 并重写 manifest.checksum，签名包
+    META-INF/checksums.json 立即失效；未签名包与 1.2.3 时代行为一致。
+    """
+    proc = subprocess.run([fnpack, "build", "--help"], capture_output=True)
+    help_text = ((proc.stdout or b"") + (proc.stderr or b"")).decode("utf-8", "replace")
+    return ["--nosign"] if "--nosign" in help_text else []
+
+
+def run_fnpack(fnpack, cwd, out_path):
+    """运行 fnpack build，返回 (ok, 输出文本)。校验产物完整且未带签名。"""
+    build_args = fnpack_build_args(fnpack)
+    scratch = os.path.join(BUILD_DIR, "fnpack-tmp")
+    os.makedirs(scratch, exist_ok=True)
+    env = dict(os.environ, TMP=scratch, TEMP=scratch, TMPDIR=scratch)
+    if os.path.exists(out_path):
+        os.remove(out_path)
+    proc = subprocess.run([fnpack, "build", *build_args, "-d", "."],
+                          cwd=cwd, capture_output=True, env=env)
+    out = ((proc.stdout or b"") + (proc.stderr or b"")).decode("utf-8", "replace")
+    if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+        return False, out
+    try:
+        with tarfile.open(out_path, "r:gz") as t:
+            names = set(t.getnames())
+        if not {"manifest", "app.tgz"} <= names:
+            return False, out + "\n包不完整：缺少 manifest / app.tgz"
+        signed = [n for n in names if n.startswith("META-INF/")]
+        if signed:
+            return False, out + f"\n产物带签名（{', '.join(signed[:3])}），与打包后重写冲突"
+    except Exception as e:
+        return False, out + f"\n包不完整：{e}"
+    return True, out
 
 
 NEED_EXEC_OUTER = re.compile(r"^cmd/[^/]+$")
@@ -1047,6 +1110,48 @@ def _fix_tar(tar_bytes, outer_re, inner_patterns=None, extra=None):
     return out_buf.getvalue()
 
 
+def _update_manifest_checksum(raw):
+    """按最终 app.tgz 重算包内 manifest.checksum（fnpack 1.3.4 起写入的 MD5）。
+
+    fnpack 算 checksum 发生在我们重建 tar 之前；fix_fpk_modes 改了
+    app.tgz 的权限位与 gzip 字节，旧 checksum 必然对不上，必须回写。
+    """
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as src:
+        members = src.getmembers()
+        files = {}
+        for m in members:
+            if m.isreg():
+                files[m.name.lstrip("./")] = src.extractfile(m).read()
+    if "app.tgz" not in files or "manifest" not in files:
+        return raw
+    md5 = hashlib.md5(files["app.tgz"]).hexdigest()
+    man = files["manifest"].decode("utf-8")
+    if re.search(r"(?m)^checksum\s*=", man):
+        new_man = re.sub(r"(?m)^checksum\s*=.*$",
+                         "checksum                   = " + md5, man)
+    else:
+        new_man = man.rstrip("\n") + "\nchecksum                   = " + md5 + "\n"
+    files["manifest"] = new_man.encode("utf-8")
+
+    out_buf = io.BytesIO()
+    dst = tarfile.open(fileobj=out_buf, mode="w:", format=tarfile.USTAR_FORMAT)
+    for m in members:
+        key = m.name.lstrip("./")
+        ti = tarfile.TarInfo(m.name)
+        ti.mode = m.mode
+        ti.mtime = m.mtime
+        ti.type = m.type
+        if m.isreg():
+            data = files.get(key, b"")
+            ti.size = len(data)
+            dst.addfile(ti, io.BytesIO(data))
+        else:
+            ti.linkname = m.linkname
+            dst.addfile(ti)
+    dst.close()
+    return out_buf.getvalue()
+
+
 def fix_fpk_modes(fpk_path):
     """Windows 上 fnpack 产出 0666，需补可执行位，并补回被丢弃的署名/许可文件。"""
     with gzip.open(fpk_path, "rb") as f:
@@ -1056,6 +1161,7 @@ def fix_fpk_modes(fpk_path):
         ("UPSTREAM.txt", os.path.join(STAGE_DIR, "UPSTREAM.txt")),
     ]
     fixed = _fix_tar(raw, NEED_EXEC_OUTER, INNER_EXEC_PATTERNS, extra=extra)
+    fixed = _update_manifest_checksum(fixed)
     with gzip.open(fpk_path, "wb") as f:
         f.write(fixed)
 
@@ -1081,6 +1187,10 @@ def verify_fpk(fpk_path, arch, with_sharp):
                if m.isfile() and m.name.startswith("cmd/") and not (m.mode & 0o111)]
         if bad:
             msgs.append(f"cmd/* 不可执行: {', '.join(bad)}")
+            ok = False
+        signed = sorted(n for n in names if n.startswith("META-INF/"))
+        if signed:
+            msgs.append(f"产物带签名（{', '.join(signed[:3])}），重写后签名已失效")
             ok = False
 
         inner = None
@@ -1208,6 +1318,13 @@ def verify_fpk(fpk_path, arch, with_sharp):
                                 f"（{len(want)} 字符 → "
                                 f"{'缺失' if got is None else str(len(got)) + ' 字符'}）")
                     ok = False
+            # fnpack 1.3.4 写入 checksum = md5(app.tgz)；重写后必须与最终 app.tgz 自洽
+            checksum = packed_vals.get("checksum", "").strip()
+            if checksum:
+                got_md5 = hashlib.md5(t.extractfile("app.tgz").read()).hexdigest()
+                if checksum != got_md5:
+                    msgs.append(f"包内 manifest.checksum={checksum} 与 app.tgz MD5 {got_md5} 不一致")
+                    ok = False
         except Exception as e:
             msgs.append(f"manifest 取值比对失败: {e}")
             ok = False
@@ -1233,6 +1350,7 @@ def main():
     if not version:
         log("ERROR: 无法确定版本号")
         sys.exit(1)
+    check_pack_version(version)
     arches = ["amd64", "arm64"] if args.arch == "all" else [args.arch]
     with_sharp = not args.no_sharp
 
@@ -1279,18 +1397,8 @@ def main():
         if os.path.exists(raw):
             os.remove(raw)
         log(f"  fnpack build ({a}) ...")
-        # fnpack 会在系统临时目录下建 fnpack.<时间戳>/ 当工作目录。受限环境下这一步
-        # 可能被直接拒绝（报 `Create tmp dir ...: Access is denied`，而同一路径用
-        # Python/资源管理器都能建 —— 不是目录 ACL 的问题），打包就此中断。把它的
-        # TMP/TEMP 收进 .local-build/ 内既绕开该问题，也不在系统临时目录留几十 MB
-        # 解包残留；只作用于 fnpack 子进程，不影响别处。
-        fnpack_tmp = os.path.join(BUILD_DIR, "fnpack-tmp")
-        os.makedirs(fnpack_tmp, exist_ok=True)
-        fnpack_env = dict(os.environ, TMP=fnpack_tmp, TEMP=fnpack_tmp)
-        proc = subprocess.run([fnpack, "build", "-d", "."], cwd=STAGE_DIR,
-                              capture_output=True, env=fnpack_env)
-        out_text = ((proc.stdout or b"") + (proc.stderr or b"")).decode("utf-8", "replace")
-        if not os.path.exists(raw):
+        ok_build, out_text = run_fnpack(fnpack, STAGE_DIR, raw)
+        if not ok_build:
             log(f"  ERROR: fnpack 失败\n{out_text[:1500]}")
             sys.exit(1)
 
